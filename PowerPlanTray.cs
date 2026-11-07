@@ -19,8 +19,8 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("PowerPlanTray")]
 [assembly: AssemblyDescription("系统托盘电源计划快速切换工具")]
 [assembly: AssemblyProduct("PowerPlanTray")]
-[assembly: AssemblyVersion("1.8.7.0")]
-[assembly: AssemblyFileVersion("1.8.7.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 
 namespace PowerPlanTray
 {
@@ -124,7 +124,11 @@ namespace PowerPlanTray
         private Icon currentIcon;
         private readonly ToolConfig cfg = ToolConfig.Load();
         private string lastSignature = "";
+        private string popupSignature = "";
+        private bool popupAutoRun;
+        private int switching;
         private bool menuOpen;
+        private List<PlanInfo> lastPlans = new List<PlanInfo>();
         private uint lastPlanError;      // 最近一次 GetPlans 遇到的真实 API 错误码（0 = 无）
         private uint reportedPlanError;  // 已提示过的错误码，避免重复弹窗
 
@@ -187,6 +191,9 @@ namespace PowerPlanTray
 
             FixAutoRunPath();
 
+            // 启动时预热弹出菜单的静态资源（Poppins 字体注册与 Font 对象），避免首次打开菜单才加载
+            System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(TrayPopupForm).TypeHandle);
+
             // 欢迎气球仅首次运行弹一次（注册表标记），之后启动保持安静
             if (ShouldShowWelcome())
             {
@@ -218,10 +225,13 @@ namespace PowerPlanTray
                     return;
                 }
 
-                List<PlanInfo> plans = GetPlans();
+                // 后台切换进行中：电源 API 会系统级阻塞，改用缓存列表保证菜单秒开
+                List<PlanInfo> plans = switching == 1 ? lastPlans : GetPlans();
                 if (popupForm == null || popupForm.IsDisposed)
                 {
                     popupForm = new TrayPopupForm(this, plans, SafeIsAutoRun());
+                    popupSignature = Signature(plans);
+                    popupAutoRun = SafeIsAutoRun();
                     popupForm.Deactivate += delegate
                     {
                         if (popupForm == null || popupForm.IsDisposed || !popupForm.Visible) return;
@@ -232,7 +242,7 @@ namespace PowerPlanTray
                 }
                 else
                 {
-                    popupForm.RefreshData(plans, SafeIsAutoRun());
+                    SyncPopup(plans, false); // 签名没变就跳过全量重建
                 }
 
                 PositionPopup(popupForm);
@@ -340,10 +350,23 @@ namespace PowerPlanTray
             catch { return false; }
         }
 
+        // PowerSetActiveScheme 实测单次约 1~2 秒，必须离开 UI 线程，否则切换期间托盘与菜单整体冻结
         private void ActivatePlan(Guid guid)
         {
-            Guid g = guid;
-            uint err = PowerSetActiveScheme(IntPtr.Zero, ref g);
+            if (System.Threading.Interlocked.CompareExchange(ref switching, 1, 0) != 0) return; // 前一次切换未完成，忽略连点
+            try { tray.Text = "电源计划：正在切换…"; } catch { }
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                Guid g = guid;
+                uint err = PowerSetActiveScheme(IntPtr.Zero, ref g);
+                try { ownerForm.BeginInvoke(new Action<uint>(FinishActivate), err); }
+                catch { System.Threading.Interlocked.Exchange(ref switching, 0); } // 窗口已销毁（退出中）
+            });
+        }
+
+        private void FinishActivate(uint err)
+        {
+            System.Threading.Interlocked.Exchange(ref switching, 0);
             if (err != 0)
             {
                 tray.BalloonTipTitle = "切换失败";
@@ -356,12 +379,27 @@ namespace PowerPlanTray
             lastSignature = Signature(plans);
             ApplyIconForActive(plans);
             tray.Text = GetTooltipText(plans);
-            if (popupForm != null && !popupForm.IsDisposed)
-                popupForm.RefreshData(plans, SafeIsAutoRun());
+            if (popupForm != null && !popupForm.IsDisposed && popupForm.Visible)
+                SyncPopup(plans, false);
+        }
+
+        // 数据或自启动状态没变时不重建控件；隐藏期间不刷新，下次打开按签名补刷
+        private void SyncPopup(List<PlanInfo> plans, bool force)
+        {
+            if (popupForm == null || popupForm.IsDisposed) return;
+            string sig = Signature(plans);
+            bool autoRun = SafeIsAutoRun();
+            if (force || sig != popupSignature || autoRun != popupAutoRun)
+            {
+                popupForm.RefreshData(plans, autoRun);
+                popupSignature = sig;
+                popupAutoRun = autoRun;
+            }
         }
 
         private void ForceRefresh()
         {
+            if (switching == 1) return; // 切换中电源 API 会阻塞，跳过手动刷新
             try
             {
                 List<PlanInfo> plans = GetPlans();
@@ -369,8 +407,7 @@ namespace PowerPlanTray
                 lastSignature = Signature(plans);
                 ApplyIconForActive(plans);
                 tray.Text = GetTooltipText(plans);
-                if (popupForm != null && !popupForm.IsDisposed)
-                    popupForm.RefreshData(plans, SafeIsAutoRun());
+                SyncPopup(plans, true);
             }
             catch (Exception ex)
             {
@@ -384,7 +421,7 @@ namespace PowerPlanTray
         {
             try
             {
-                if (menuOpen) return;
+                if (menuOpen || switching == 1) return; // 切换中轮询会被电源 API 阻塞，跳过本轮
                 List<PlanInfo> plans = GetPlans();
                 ReportPlanError();
                 string sig = Signature(plans);
@@ -392,8 +429,8 @@ namespace PowerPlanTray
                 lastSignature = sig;
                 ApplyIconForActive(plans);
                 tray.Text = GetTooltipText(plans);
-                if (popupForm != null && !popupForm.IsDisposed)
-                    popupForm.RefreshData(plans, SafeIsAutoRun());
+                if (popupForm != null && !popupForm.IsDisposed && popupForm.Visible)
+                    SyncPopup(plans, false);
             }
             catch { }
         }
@@ -478,6 +515,7 @@ namespace PowerPlanTray
                 int r = PlanRank(a.Name).CompareTo(PlanRank(b.Name));
                 return r != 0 ? r : string.Compare(a.Name, b.Name, StringComparison.CurrentCulture);
             });
+            lastPlans = plans;
             return plans;
         }
 
@@ -672,7 +710,7 @@ namespace PowerPlanTray
         }
 
         // 六段式闪电（圆角拐点），中心 + 缩放可调
-        private static GraphicsPath BoltPath(float cx, float cy, float s)
+        internal static GraphicsPath BoltPath(float cx, float cy, float s)
         {
             PointF[] pts =
             {
@@ -760,6 +798,45 @@ namespace PowerPlanTray
             return designPx * DeviceDpi / 120f;
         }
 
+        // ---- UI 字体：内嵌 Poppins Bold（SIL OFL 开源，进程内注册，免安装），加载失败回退微软雅黑 ----
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr AddFontMemResourceEx(IntPtr pbFont, uint cbFont, IntPtr pdv, ref uint pcFonts);
+
+        private static readonly string UiFontFamily = LoadUiFont();
+
+        private static string LoadUiFont()
+        {
+            const string fallback = "Microsoft YaHei UI";
+            try
+            {
+                using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("PowerPlanTray.Fonts.PoppinsBold.ttf"))
+                {
+                    if (s == null) return fallback;
+                    byte[] data = new byte[s.Length];
+                    int read = 0;
+                    while (read < data.Length)
+                    {
+                        int n = s.Read(data, read, data.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    IntPtr mem = Marshal.AllocHGlobal(data.Length); // 内存需在进程生命周期内保留，供 GDI 取字形
+                    Marshal.Copy(data, 0, mem, data.Length);
+                    uint count = 0;
+                    if (AddFontMemResourceEx(mem, (uint)data.Length, IntPtr.Zero, ref count) == IntPtr.Zero) return fallback;
+                    using (new FontFamily("Poppins")) { } // 探测家族名是否可用，不存在会抛异常
+                    return "Poppins";
+                }
+            }
+            catch { return fallback; }
+        }
+
+        private static Font UiFont(float size, FontStyle style)
+        {
+            return new Font(UiFontFamily, size, style);
+        }
+
         // ---- Apple-inspired 托盘悬浮菜单：仅作为快速菜单，不提供独立主窗口 ----
         private sealed class TrayPopupForm : Form
         {
@@ -772,11 +849,10 @@ namespace PowerPlanTray
             private static readonly Color TextMain = Color.FromArgb(31, 41, 55);
             private static readonly Color TextSub = Color.FromArgb(112, 124, 142);
             private static readonly Color Line = Color.FromArgb(226, 230, 237);
-            private static readonly Font FontTitle = new Font("Microsoft YaHei UI", 10.2f, FontStyle.Bold);
-            private static readonly Font FontLabel = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Regular);
-            private static readonly Font FontSub = new Font("Microsoft YaHei UI", 8.1f, FontStyle.Regular);
+            private static readonly Font FontTitle = TrayContext.UiFont(10.2f, FontStyle.Bold);
+            private static readonly Font FontLabel = TrayContext.UiFont(9.2f, FontStyle.Bold);
+            private static readonly Font FontSub = TrayContext.UiFont(8.1f, FontStyle.Bold);
             private static readonly Font FontGlyph = new Font("Segoe MDL2 Assets", 12.0f, FontStyle.Regular);
-            private static readonly Font FontHeaderGlyph = new Font("Segoe MDL2 Assets", 17.0f, FontStyle.Regular);
 
             public TrayPopupForm(TrayContext owner, List<PlanInfo> plans, bool autoRun)
             {
@@ -865,16 +941,16 @@ namespace PowerPlanTray
                 Controls.Add(autoRow);
                 y += TrayContext.S(36);
 
-                AddActionRow(x, ref y, innerW, "刷新电源计划列表", RowGlyph.Refresh, delegate { owner.ForceRefresh(); });
+                AddActionRow(x, ref y, innerW, "刷新电源计划列表", RowGlyph.Refresh, delegate { owner.ForceRefresh(); }, false);
 
                 AddDivider(x + TrayContext.S(12), y + TrayContext.S(2), innerW - TrayContext.S(24));
                 y += TrayContext.S(9);
-                AddActionRow(x, ref y, innerW, "电源计划详情", RowGlyph.Chart, delegate
+                AddActionRow(x, ref y, innerW, "电源计划详情", RowGlyph.Sliders, delegate
                 {
                     owner.ClosePopupMenu();
                     TrayContext.OpenPowerOptions();
                 });
-                AddActionRow(x, ref y, innerW, "退出", RowGlyph.Power, delegate { owner.ExitApp(); });
+                AddActionRow(x, ref y, innerW, "退出", RowGlyph.LogOut, delegate { owner.ExitApp(); }, false, true);
                 y += TrayContext.S(8);
                 ClientSize = new Size(w, y);
                 ApplyPopupRegion();
@@ -894,53 +970,70 @@ namespace PowerPlanTray
                 return 1;
             }
 
-            private enum RowGlyph { Power, Refresh, Chart }
+            private enum RowGlyph { Power, Refresh, Sliders, LogOut }
 
-            // 三个动作行共用同一 16×16 设计网格与线宽，保证图标视觉尺寸一致
+            // 动作行图标：Lucide 风格，统一 16×16 设计网格、1.4 线宽、圆角端点
             private static void DrawRowGlyph(Graphics g, Rectangle slot, RowGlyph kind, Color color)
             {
                 float left = slot.X + (slot.Width - TrayContext.S(16f)) / 2f;
                 float top = slot.Y + (slot.Height - TrayContext.S(16f)) / 2f;
                 GraphicsState state = g.Save();
                 g.TranslateTransform(left, top);
-                using (Pen pen = new Pen(color, TrayContext.S(1.4f)))
+                float scale = TrayContext.S(1f);
+                g.ScaleTransform(scale, scale);
+                using (Pen pen = new Pen(color, 1.4f))
                 {
                     pen.StartCap = LineCap.Round;
                     pen.EndCap = LineCap.Round;
                     pen.LineJoin = LineJoin.Round;
                     if (kind == RowGlyph.Power)
                     {
-                        g.DrawLine(pen, TrayContext.S(8f), TrayContext.S(2f), TrayContext.S(8f), TrayContext.S(6.4f));
-                        g.DrawArc(pen, TrayContext.S(3.4f), TrayContext.S(4.1f), TrayContext.S(9.2f), TrayContext.S(9.2f), 300f, 300f);
+                        g.DrawLine(pen, 8f, 2f, 8f, 7.2f);
+                        g.DrawArc(pen, 3.4f, 4.1f, 9.2f, 9.2f, 300f, 300f);
                     }
                     else if (kind == RowGlyph.Refresh)
                     {
-                        g.DrawArc(pen, TrayContext.S(2.9f), TrayContext.S(2.9f), TrayContext.S(10.2f), TrayContext.S(10.2f), 330f, 300f);
-                        using (SolidBrush brush = new SolidBrush(color))
-                            g.FillPolygon(brush, new PointF[] {
-                                new PointF(TrayContext.S(7.9f), TrayContext.S(1.5f)),
-                                new PointF(TrayContext.S(7.9f), TrayContext.S(4.3f)),
-                                new PointF(TrayContext.S(11.1f), TrayContext.S(2.9f))
-                            });
+                        // 双弧双箭头循环（refresh-cw）
+                        g.DrawArc(pen, 2f, 2f, 12f, 12f, 180f, 156f);
+                        g.DrawLines(pen, new PointF[] { new PointF(14f, 2f), new PointF(14f, 5.33f), new PointF(10.67f, 5.33f) });
+                        g.DrawArc(pen, 2f, 2f, 12f, 12f, 0f, 156f);
+                        g.DrawLines(pen, new PointF[] { new PointF(5.33f, 14f), new PointF(2f, 14f), new PointF(2f, 10.67f) });
+                    }
+                    else if (kind == RowGlyph.Sliders)
+                    {
+                        // 三行滑杆（sliders-horizontal），对应"设置/详情"
+                        g.DrawLine(pen, 14f, 2.67f, 9.33f, 2.67f);
+                        g.DrawLine(pen, 6.67f, 2.67f, 2f, 2.67f);
+                        g.DrawLine(pen, 9.33f, 1.33f, 9.33f, 4f);
+                        g.DrawLine(pen, 14f, 8f, 8f, 8f);
+                        g.DrawLine(pen, 5.33f, 8f, 2f, 8f);
+                        g.DrawLine(pen, 5.33f, 6.67f, 5.33f, 9.33f);
+                        g.DrawLine(pen, 14f, 13.33f, 10.67f, 13.33f);
+                        g.DrawLine(pen, 8f, 13.33f, 2f, 13.33f);
+                        g.DrawLine(pen, 10.67f, 12f, 10.67f, 14.67f);
                     }
                     else
                     {
-                        using (GraphicsPath box = TrayContext.RoundedRect(new RectangleF(TrayContext.S(2.9f), TrayContext.S(2.9f), TrayContext.S(10.2f), TrayContext.S(10.2f)), TrayContext.S(2.2f)))
-                            g.DrawPath(pen, box);
-                        g.DrawLines(pen, new PointF[] {
-                            new PointF(TrayContext.S(5.3f), TrayContext.S(9.7f)),
-                            new PointF(TrayContext.S(7.1f), TrayContext.S(6.7f)),
-                            new PointF(TrayContext.S(9f), TrayContext.S(8.4f)),
-                            new PointF(TrayContext.S(11f), TrayContext.S(5.3f))
-                        });
+                        // 出门箭头（log-out），对应"退出"
+                        using (GraphicsPath door = new GraphicsPath())
+                        {
+                            door.AddLine(6f, 14f, 3.33f, 14f);
+                            door.AddArc(2f, 11.33f, 2.67f, 2.67f, 90f, 90f);
+                            door.AddLine(2f, 12.67f, 2f, 3.33f);
+                            door.AddArc(2f, 2f, 2.67f, 2.67f, 180f, 90f);
+                            door.AddLine(3.33f, 2f, 6f, 2f);
+                            g.DrawPath(pen, door);
+                        }
+                        g.DrawLines(pen, new PointF[] { new PointF(10.67f, 11.33f), new PointF(14f, 8f), new PointF(10.67f, 4.67f) });
+                        g.DrawLine(pen, 14f, 8f, 6f, 8f);
                     }
                 }
                 g.Restore(state);
             }
 
-            private void AddActionRow(int x, ref int y, int width, string text, RowGlyph glyph, Action action)
+            private void AddActionRow(int x, ref int y, int width, string text, RowGlyph glyph, Action action, bool chevron = true, bool danger = false)
             {
-                PopupActionRow row = new PopupActionRow(text, glyph);
+                PopupActionRow row = new PopupActionRow(text, glyph, chevron, danger);
                 row.SetBounds(x, y, width, TrayContext.S(36));
                 row.Click += delegate { action(); };
                 Controls.Add(row);
@@ -995,11 +1088,18 @@ namespace PowerPlanTray
             {
                 private readonly string subtitle;
                 private readonly int rank;
+                private readonly Bitmap icon;
                 public PopupHeader(string subtitle, int rank)
                 {
                     this.subtitle = subtitle; this.rank = rank;
+                    icon = TrayContext.RenderIconBitmap(rank, Math.Max(16, TrayContext.S(36)));
                     SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
                     Font = FontLabel; BackColor = Color.Transparent;
+                }
+                protected override void Dispose(bool disposing)
+                {
+                    if (disposing && icon != null) icon.Dispose();
+                    base.Dispose(disposing);
                 }
                 protected override void OnPaint(PaintEventArgs e)
                 {
@@ -1007,12 +1107,12 @@ namespace PowerPlanTray
                     using (GraphicsPath p = TrayContext.RoundedRect(new RectangleF(0, 0, Width - 1, Height - 1), TrayContext.S(13)))
                     using (SolidBrush b = new SolidBrush(Card)) e.Graphics.FillPath(b, p);
                     int d = TrayContext.S(36), left = TrayContext.S(12), top = (Height - d) / 2;
-                    Rectangle circle = new Rectangle(left, top, d, d);
-                    using (SolidBrush b = new SolidBrush(Tint(rank))) e.Graphics.FillEllipse(b, circle);
-                    TextRenderer.DrawText(e.Graphics, "\uE945", FontHeaderGlyph, circle, Accent(rank), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    e.Graphics.DrawImage(icon, new Rectangle(left, top, d, d));
                     int textX = left + d + TrayContext.S(10);
                     TextRenderer.DrawText(e.Graphics, "PowerPlanTray", FontTitle, new Rectangle(textX, TrayContext.S(10), Width - textX - TrayContext.S(8), TrayContext.S(22)), TextMain, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(e.Graphics, subtitle, FontSub, new Rectangle(textX, TrayContext.S(32), Width - textX - TrayContext.S(8), TrayContext.S(18)), TextSub, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    int dotD = TrayContext.S(6), dotY = TrayContext.S(32) + (TrayContext.S(18) - dotD) / 2;
+                    using (SolidBrush b = new SolidBrush(Accent(rank))) e.Graphics.FillEllipse(b, textX, dotY, dotD, dotD);
+                    TextRenderer.DrawText(e.Graphics, subtitle, FontSub, new Rectangle(textX + dotD + TrayContext.S(6), TrayContext.S(31), Width - textX - dotD - TrayContext.S(14), TrayContext.S(20)), TextSub, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                 }
             }
 
@@ -1036,42 +1136,52 @@ namespace PowerPlanTray
                     RectangleF hit = new RectangleF(TrayContext.S(2), TrayContext.S(2), Width - TrayContext.S(4), Height - TrayContext.S(4));
                     if (active || hovered)
                     {
-                        Color fill = active ? Color.FromArgb(241, 247, 255) : Color.FromArgb(247, 248, 251);
+                        Color fill = active ? ActiveTint(rank) : Color.FromArgb(247, 248, 251);
                         using (GraphicsPath p = TrayContext.RoundedRect(hit, TrayContext.S(9))) using (SolidBrush b = new SolidBrush(fill)) e.Graphics.FillPath(b, p);
-                        if (active) using (GraphicsPath p = TrayContext.RoundedRect(hit, TrayContext.S(9))) using (Pen pen = new Pen(Color.FromArgb(202, 222, 255), 1f)) e.Graphics.DrawPath(pen, p);
+                        if (active) using (GraphicsPath p = TrayContext.RoundedRect(hit, TrayContext.S(9))) using (Pen pen = new Pen(ActiveBorder(rank), 1f)) e.Graphics.DrawPath(pen, p);
                     }
                     int d = TrayContext.S(34), x = TrayContext.S(8), y = (Height - d) / 2;
                     Rectangle icon = new Rectangle(x, y, d, d);
                     using (SolidBrush b = new SolidBrush(Tint(rank))) e.Graphics.FillEllipse(b, icon);
                     DrawModeGlyph(e.Graphics, icon, rank);
                     int tx = x + d + TrayContext.S(12);
-                    TextRenderer.DrawText(e.Graphics, plan.Name, FontLabel, new Rectangle(tx, 0, Width - tx - TrayContext.S(40), Height), TextMain, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(e.Graphics, plan.Name, FontLabel, new Rectangle(tx, TrayContext.S(7), Width - tx - TrayContext.S(40), TrayContext.S(22)), TextMain, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    TextRenderer.DrawText(e.Graphics, RankCaption(rank), FontSub, new Rectangle(tx, TrayContext.S(28), Width - tx - TrayContext.S(40), TrayContext.S(22)), active ? Accent(rank) : TextSub, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
                     int markD = TrayContext.S(17), mx = Width - TrayContext.S(27), my = (Height - markD) / 2;
                     Rectangle mark = new Rectangle(mx, my, markD, markD);
                     if (active)
                     {
-                        using (SolidBrush b = new SolidBrush(Accent(1))) e.Graphics.FillEllipse(b, mark);
+                        using (SolidBrush b = new SolidBrush(Accent(rank))) e.Graphics.FillEllipse(b, mark);
                         using (Pen pen = new Pen(Color.White, TrayContext.S(1.7f)))
                         {
                             e.Graphics.DrawLine(pen, mx + TrayContext.S(4), my + TrayContext.S(9), mx + TrayContext.S(7), my + TrayContext.S(12));
                             e.Graphics.DrawLine(pen, mx + TrayContext.S(7), my + TrayContext.S(12), mx + TrayContext.S(13), my + TrayContext.S(5));
                         }
                     }
-                    else using (Pen pen = new Pen(Color.FromArgb(181, 192, 208), TrayContext.S(1.2f))) e.Graphics.DrawEllipse(pen, mark);
+                    else using (Pen pen = new Pen(Color.FromArgb(198, 207, 220), TrayContext.S(1.2f))) e.Graphics.DrawEllipse(pen, mark);
+                }
+                private static Color ActiveTint(int rank)
+                {
+                    return rank == 0 ? Color.FromArgb(238, 250, 241) : rank == 2 ? Color.FromArgb(255, 240, 239) : Color.FromArgb(241, 247, 255);
+                }
+                private static Color ActiveBorder(int rank)
+                {
+                    return rank == 0 ? Color.FromArgb(183, 228, 194) : rank == 2 ? Color.FromArgb(255, 199, 195) : Color.FromArgb(202, 222, 255);
+                }
+                private static string RankCaption(int rank)
+                {
+                    return rank == 0 ? "安静省电 · 观影" : rank == 2 ? "性能全开 · 游戏" : "日常均衡 · 办公";
                 }
                 private void DrawModeGlyph(Graphics g, Rectangle r, int rank)
                 {
-                    // 三档统一使用闪电图标，仅颜色随档位变化
+                    // 与托盘图标同源的圆角闪电，仅颜色随档位变化
                     Color c = Accent(rank);
-                    Point[] bolt = new Point[] {
-                        new Point(r.X + TrayContext.S(19), r.Y + TrayContext.S(6)),
-                        new Point(r.X + TrayContext.S(11), r.Y + TrayContext.S(18)),
-                        new Point(r.X + TrayContext.S(17), r.Y + TrayContext.S(18)),
-                        new Point(r.X + TrayContext.S(14), r.Y + TrayContext.S(28)),
-                        new Point(r.X + TrayContext.S(24), r.Y + TrayContext.S(14)),
-                        new Point(r.X + TrayContext.S(18), r.Y + TrayContext.S(14))
-                    };
-                    using (SolidBrush b = new SolidBrush(c)) g.FillPolygon(b, bolt);
+                    using (GraphicsPath bolt = TrayContext.BoltPath(r.X + r.Width / 2f, r.Y + r.Height / 2f, TrayContext.S(1.5f)))
+                    {
+                        using (SolidBrush b = new SolidBrush(c)) g.FillPath(b, bolt);
+                        using (Pen rounder = new Pen(c, TrayContext.S(2.4f)) { LineJoin = LineJoin.Round })
+                            g.DrawPath(rounder, bolt);
+                    }
                 }
                 protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovered = true; Invalidate(); }
                 protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovered = false; Invalidate(); }
@@ -1080,10 +1190,12 @@ namespace PowerPlanTray
             private sealed class PopupActionRow : Control
             {
                 private readonly RowGlyph glyph;
+                private readonly bool chevron;
+                private readonly bool danger;
                 private bool hovered;
-                public PopupActionRow(string text, RowGlyph glyph)
+                public PopupActionRow(string text, RowGlyph glyph, bool chevron = true, bool danger = false)
                 {
-                    Text = text; this.glyph = glyph; Font = FontLabel;
+                    Text = text; this.glyph = glyph; this.chevron = chevron; this.danger = danger; Font = FontLabel;
                     SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
                     BackColor = Color.Transparent; Cursor = Cursors.Hand;
                 }
@@ -1093,11 +1205,13 @@ namespace PowerPlanTray
                     if (hovered)
                     {
                         using (GraphicsPath p = TrayContext.RoundedRect(new RectangleF(TrayContext.S(2), TrayContext.S(1), Width - TrayContext.S(4), Height - TrayContext.S(2)), TrayContext.S(8)))
-                        using (SolidBrush b = new SolidBrush(Color.FromArgb(230, 234, 241))) e.Graphics.FillPath(b, p);
+                        using (SolidBrush b = new SolidBrush(danger ? Color.FromArgb(255, 234, 231) : Color.FromArgb(230, 234, 241))) e.Graphics.FillPath(b, p);
                     }
-                    DrawRowGlyph(e.Graphics, new Rectangle(TrayContext.S(12), 0, TrayContext.S(22), Height), glyph, Color.FromArgb(63, 79, 101));
-                    TextRenderer.DrawText(e.Graphics, Text, FontLabel, new Rectangle(TrayContext.S(43), 0, Width - TrayContext.S(68), Height), TextMain, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                    TextRenderer.DrawText(e.Graphics, "\uE76C", FontGlyph, new Rectangle(Width - TrayContext.S(28), 0, TrayContext.S(16), Height), TextSub, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                    Color foreground = danger ? Color.FromArgb(200, 44, 34) : TextMain;
+                    DrawRowGlyph(e.Graphics, new Rectangle(TrayContext.S(12), 0, TrayContext.S(22), Height), glyph, danger ? foreground : Color.FromArgb(63, 79, 101));
+                    TextRenderer.DrawText(e.Graphics, Text, FontLabel, new Rectangle(TrayContext.S(43), 0, Width - TrayContext.S(68), Height), foreground, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                    if (chevron)
+                        TextRenderer.DrawText(e.Graphics, "\uE76C", FontGlyph, new Rectangle(Width - TrayContext.S(28), 0, TrayContext.S(16), Height), TextSub, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 }
                 protected override void OnMouseEnter(EventArgs e) { base.OnMouseEnter(e); hovered = true; Invalidate(); }
                 protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); hovered = false; Invalidate(); }
@@ -1131,6 +1245,7 @@ namespace PowerPlanTray
                     using (GraphicsPath p = TrayContext.RoundedRect(track, TrayContext.S(12)))
                     using (SolidBrush b = new SolidBrush(enabled ? Color.FromArgb(48, 209, 88) : Color.FromArgb(205, 210, 218))) e.Graphics.FillPath(b, p);
                     int d = TrayContext.S(18), cx = enabled ? track.Right - d - TrayContext.S(3) : track.X + TrayContext.S(3);
+                    using (SolidBrush b = new SolidBrush(Color.FromArgb(36, 20, 30, 50))) e.Graphics.FillEllipse(b, cx, track.Y + TrayContext.S(4), d, d);
                     using (SolidBrush b = new SolidBrush(Color.White)) e.Graphics.FillEllipse(b, cx, track.Y + TrayContext.S(3), d, d);
                 }
 

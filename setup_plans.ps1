@@ -55,11 +55,11 @@ $DisplayOffMinAC = 15
 #   Wake：唤醒定时器 0=禁用（沿用既有配置，本轮不改动合盖动作等未纳入范围的设置）
 $dispSec = $DisplayOffMinAC * 60
 $Modes = @(
-    @{ Name = '电影模式'; Desc = '观影模式(基线,需实机验证)：AC 限制睿频、安静散热、观影中不睡眠';
+    @{ Name = '电影模式'; Desc = 'AC 限制睿频、安静散热、观影不睡眠';
        Min = 5;  Max = 99;  Boost = 0; Park = $null; Cool = 1; Usb = 1; Pcie = 1; Igfx = 1; Sleep = 0; Hib = 0; Wake = 0; Disk = 0; Display = $dispSec },
-    @{ Name = 'AI模式';   Desc = 'AI 开发模式(基线,需实机验证)：AC 限制睿频降发热、长任务不睡眠';
+    @{ Name = 'AI模式';   Desc = 'AC 限制睿频、长任务不睡眠';
        Min = 5;  Max = 99;  Boost = 0; Park = $null; Cool = 0; Usb = 0; Pcie = 0; Igfx = 1; Sleep = 0; Hib = 0; Wake = 0; Disk = 0; Display = $dispSec },
-    @{ Name = '游戏模式'; Desc = '游戏模式(基线,需实机验证)：AC 睿频全开、峰值性能、游戏中不睡眠';
+    @{ Name = '游戏模式'; Desc = 'AC 睿频全开、游戏不睡眠';
        Min = 5;  Max = 100; Boost = 2; Park = $null; Cool = 0; Usb = 0; Pcie = 0; Igfx = 2; Sleep = 0; Hib = 0; Wake = 0; Disk = 0; Display = $dispSec }
 )
 
