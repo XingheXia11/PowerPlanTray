@@ -154,7 +154,7 @@ Win11 默认把新图标收进任务栏右下角的 ^ 溢出区。想常驻显�
 ## 📦 目录结构
 
 ```
-PowerPlanTray/                 （目录名保留，发布名已是 PowerHUB）
+PowerPlanTray/                 （本地目录名保留；GitHub 仓库已更名 PowerHUB）
 ├── PowerHUB.cs                主程序：托盘、菜单、电源计划切换与 UI
 ├── Core/
 │   ├── AppModels.cs           电源计划 / 设备 / 电量数据模型
