@@ -177,7 +177,6 @@ PowerHUB/                     （仓库与本地目录同名）
 ├── assets/Icons/powerhub.ico  PowerHUB 图标
 ├── PowerPlanTray.cs           旧版主程序源码（仅回滚参考，不参与编译）
 ├── DeviceBattery.cs           旧版电量实现（仅回滚参考，不参与编译）
-├── PowerPlanTray.exe          旧版可执行文件（用于迁移检测与回滚）
 ├── PowerPlanTray.ini          旧版配置（迁移后保留）
 └── setup_plans.ps1            可选：一键创建三档电源计划
 ```
@@ -187,7 +186,7 @@ PowerHUB/                     （仓库与本地目录同名）
 - 首次运行 `PowerHUB.exe` 会迁移旧版 `PowerPlanTray.ini` 到 `PowerHUB.ini`，旧文件不删除
 - 若注册表里有旧版 `PowerPlanTray` 自启动项，会改写为 `PowerHUB` 并在确认成功后删除旧值
 - 同目录发现旧版 `PowerPlanTray.exe` 进程时会先尝试优雅关闭，2 秒后仍存活才结束进程
-- 回滚：退出 PowerHUB，运行目录里的 `PowerPlanTray.exe` 即可；历史源码在 Git 提交记录里，旧版 exe 见 GitHub Releases
+- 回滚：从 GitHub Releases 下载 `v1.9.0` 附件里的 `PowerPlanTray.exe` 运行即可；历史源码在 Git 提交记录里
 
 ## 卸载
 
