@@ -17,10 +17,10 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("PowerPlanTray")]
-[assembly: AssemblyDescription("系统托盘电源计划快速切换工具")]
+[assembly: AssemblyDescription("系统托盘电源计划快速切换与外设电量显示工具")]
 [assembly: AssemblyProduct("PowerPlanTray")]
-[assembly: AssemblyVersion("1.9.0.0")]
-[assembly: AssemblyFileVersion("1.9.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 
 namespace PowerPlanTray
 {
@@ -71,6 +71,8 @@ namespace PowerPlanTray
         public string[] MidWords = new string[] { "AI", "平衡" };                                              // 蓝色/中间档
         public string[] StrongWords = new string[] { "游戏", "卓越", "高性能", "极致" };                        // 红色/最强档
         public int RefreshMs = 3000;
+        public bool ShowDevices = true;      // 在菜单中显示迈从鼠标 / ATK 耳机电量
+        public int BatteryRefreshSec = 20;   // 外设电量轮询间隔
 
         public static ToolConfig Load()
         {
@@ -99,6 +101,15 @@ namespace PowerPlanTray
                     {
                         int ms;
                         if (int.TryParse(val, out ms) && ms >= 1000) cfg.RefreshMs = ms;
+                    }
+                    else if (key == "显示外设电量")
+                    {
+                        cfg.ShowDevices = !(val == "0" || val.Equals("false", StringComparison.OrdinalIgnoreCase) || val == "否");
+                    }
+                    else if (key == "外设电量刷新秒")
+                    {
+                        int sec;
+                        if (int.TryParse(val, out sec) && sec >= 5) cfg.BatteryRefreshSec = sec;
                     }
                 }
             }
@@ -129,6 +140,8 @@ namespace PowerPlanTray
         private int switching;
         private bool menuOpen;
         private List<PlanInfo> lastPlans = new List<PlanInfo>();
+        private BatteryMonitor batteryMonitor;
+        private List<DeviceBatteryReading> batteryReadings = new List<DeviceBatteryReading>();
         private uint lastPlanError;      // 最近一次 GetPlans 遇到的真实 API 错误码（0 = 无）
         private uint reportedPlanError;  // 已提示过的错误码，避免重复弹窗
 
@@ -176,7 +189,7 @@ namespace PowerPlanTray
             // 不使用系统默认 ContextMenuStrip；使用自绘悬浮菜单。
             tray = new NotifyIcon
             {
-                Text = GetTooltipText(plans),
+                Text = ComposeTooltip(plans),
                 Visible = true
             };
             ApplyIconForActive(plans);
@@ -190,6 +203,7 @@ namespace PowerPlanTray
             refreshTimer.Start();
 
             FixAutoRunPath();
+            StartBatteryMonitor();
 
             // 启动时预热弹出菜单的静态资源（Poppins 字体注册与 Font 对象），避免首次打开菜单才加载
             System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(TrayPopupForm).TypeHandle);
@@ -229,7 +243,7 @@ namespace PowerPlanTray
                 List<PlanInfo> plans = switching == 1 ? lastPlans : GetPlans();
                 if (popupForm == null || popupForm.IsDisposed)
                 {
-                    popupForm = new TrayPopupForm(this, plans, SafeIsAutoRun());
+                    popupForm = new TrayPopupForm(this, plans, SafeIsAutoRun(), batteryReadings);
                     popupSignature = Signature(plans);
                     popupAutoRun = SafeIsAutoRun();
                     popupForm.Deactivate += delegate
@@ -378,7 +392,7 @@ namespace PowerPlanTray
             ReportPlanError();
             lastSignature = Signature(plans);
             ApplyIconForActive(plans);
-            tray.Text = GetTooltipText(plans);
+            tray.Text = ComposeTooltip(plans);
             if (popupForm != null && !popupForm.IsDisposed && popupForm.Visible)
                 SyncPopup(plans, false);
         }
@@ -391,7 +405,7 @@ namespace PowerPlanTray
             bool autoRun = SafeIsAutoRun();
             if (force || sig != popupSignature || autoRun != popupAutoRun)
             {
-                popupForm.RefreshData(plans, autoRun);
+                popupForm.RefreshData(plans, autoRun, batteryReadings);
                 popupSignature = sig;
                 popupAutoRun = autoRun;
             }
@@ -400,13 +414,14 @@ namespace PowerPlanTray
         private void ForceRefresh()
         {
             if (switching == 1) return; // 切换中电源 API 会阻塞，跳过手动刷新
+            if (batteryMonitor != null) batteryMonitor.RequestRefresh();
             try
             {
                 List<PlanInfo> plans = GetPlans();
                 ReportPlanError();
                 lastSignature = Signature(plans);
                 ApplyIconForActive(plans);
-                tray.Text = GetTooltipText(plans);
+                tray.Text = ComposeTooltip(plans);
                 SyncPopup(plans, true);
             }
             catch (Exception ex)
@@ -428,7 +443,7 @@ namespace PowerPlanTray
                 if (sig == lastSignature) return;
                 lastSignature = sig;
                 ApplyIconForActive(plans);
-                tray.Text = GetTooltipText(plans);
+                tray.Text = ComposeTooltip(plans);
                 if (popupForm != null && !popupForm.IsDisposed && popupForm.Visible)
                     SyncPopup(plans, false);
             }
@@ -451,6 +466,7 @@ namespace PowerPlanTray
 
         private void ExitApp()
         {
+            try { if (batteryMonitor != null) batteryMonitor.Dispose(); } catch { }
             try { refreshTimer.Stop(); } catch { }
             try { ClosePopupMenu(); } catch { }
             try { tray.Visible = false; tray.Dispose(); } catch { }
@@ -467,12 +483,48 @@ namespace PowerPlanTray
             return sb.ToString();
         }
 
-        private static string GetTooltipText(List<PlanInfo> plans)
+        // 托盘提示：电源计划 + 外设电量（NotifyIcon.Text 上限 63 字符，放不下就按顺序截断）
+        private string ComposeTooltip(List<PlanInfo> plans)
         {
             PlanInfo active = null;
             foreach (PlanInfo p in plans) { if (p.IsActive) { active = p; break; } }
-            string text = "电源计划：" + (active != null ? active.Name : "未知");
+            StringBuilder sb = new StringBuilder("电源计划：");
+            sb.Append(active != null ? active.Name : "未知");
+            foreach (DeviceBatteryReading r in batteryReadings)
+            {
+                if (r.Percent < 0) continue;
+                string label = r.Kind == DeviceKind.Mouse ? "鼠标" : r.Kind == DeviceKind.Headset ? "耳机" : r.Kind == DeviceKind.Keyboard ? "键盘" : "外设";
+                string piece = " · " + label + " " + r.Percent + "%" + (r.Charging ? "充电" : r.Asleep ? "休眠" : "");
+                if (sb.Length + piece.Length > 63) break;
+                sb.Append(piece);
+            }
+            string text = sb.ToString();
             return text.Length <= 63 ? text : text.Substring(0, 63);
+        }
+
+        // ---- 外设电量（迈从鼠标 / ATK 耳机） ----
+
+        private void StartBatteryMonitor()
+        {
+            if (!cfg.ShowDevices) return;
+            batteryMonitor = new BatteryMonitor(cfg.BatteryRefreshSec * 1000);
+            batteryMonitor.Updated += delegate { PostBatteryUpdate(); };
+            batteryMonitor.Start();
+        }
+
+        private void PostBatteryUpdate()
+        {
+            try { ownerForm.BeginInvoke(new Action(OnBatteriesUpdated)); }
+            catch { } // 退出过程中窗口已销毁
+        }
+
+        private void OnBatteriesUpdated()
+        {
+            if (batteryMonitor == null) return;
+            batteryReadings = batteryMonitor.Snapshot();
+            try { tray.Text = ComposeTooltip(lastPlans); } catch { }
+            if (popupForm != null && !popupForm.IsDisposed && popupForm.Visible)
+                popupForm.UpdateDeviceReadings(batteryReadings);
         }
 
         // ---- 电源计划 API ----
@@ -843,22 +895,27 @@ namespace PowerPlanTray
             private readonly TrayContext owner;
             private List<PlanInfo> plans;
             private bool autoRun;
+            private List<DeviceBatteryReading> readings;
+            private readonly List<PopupDeviceRow> deviceRows = new List<PopupDeviceRow>();
             private const int DesignWidth = 344;
             private static readonly Color Bg = Color.FromArgb(239, 241, 246);
             private static readonly Color Card = Color.White;
             private static readonly Color TextMain = Color.FromArgb(31, 41, 55);
             private static readonly Color TextSub = Color.FromArgb(112, 124, 142);
             private static readonly Color Line = Color.FromArgb(226, 230, 237);
+            private static readonly Color LowColor = Color.FromArgb(255, 59, 48);
+            private static readonly Color ChargingColor = Color.FromArgb(0, 122, 255);
             private static readonly Font FontTitle = TrayContext.UiFont(10.2f, FontStyle.Bold);
             private static readonly Font FontLabel = TrayContext.UiFont(9.2f, FontStyle.Bold);
             private static readonly Font FontSub = TrayContext.UiFont(8.1f, FontStyle.Bold);
             private static readonly Font FontGlyph = new Font("Segoe MDL2 Assets", 12.0f, FontStyle.Regular);
 
-            public TrayPopupForm(TrayContext owner, List<PlanInfo> plans, bool autoRun)
+            public TrayPopupForm(TrayContext owner, List<PlanInfo> plans, bool autoRun, List<DeviceBatteryReading> readings)
             {
                 this.owner = owner;
                 this.plans = plans ?? new List<PlanInfo>();
                 this.autoRun = autoRun;
+                this.readings = readings ?? new List<DeviceBatteryReading>();
                 FormBorderStyle = FormBorderStyle.None;
                 ShowInTaskbar = false;
                 StartPosition = FormStartPosition.Manual;
@@ -880,22 +937,74 @@ namespace PowerPlanTray
                 }
             }
 
-            public void RefreshData(List<PlanInfo> newPlans, bool currentAutoRun)
+            public void RefreshData(List<PlanInfo> newPlans, bool currentAutoRun, List<DeviceBatteryReading> newReadings)
             {
                 plans = newPlans ?? new List<PlanInfo>();
                 autoRun = currentAutoRun;
+                readings = newReadings ?? new List<DeviceBatteryReading>();
                 BuildMainView();
+            }
+
+            // 电量刷新：设备集合不变时原地更新各行，避免重建控件导致的闪烁和悬停丢失
+            public void UpdateDeviceReadings(List<DeviceBatteryReading> newReadings)
+            {
+                if (newReadings == null) return;
+                if (DeviceSignature(newReadings) != DeviceSignature(readings))
+                {
+                    readings = newReadings;
+                    BuildMainView();
+                    return;
+                }
+                readings = newReadings;
+                foreach (PopupDeviceRow row in deviceRows)
+                {
+                    foreach (DeviceBatteryReading r in newReadings)
+                    {
+                        if (r.Key == row.Key) { row.SetReading(r); break; }
+                    }
+                }
+            }
+
+            private static string DeviceSignature(List<DeviceBatteryReading> list)
+            {
+                if (list == null) return "";
+                StringBuilder sb = new StringBuilder();
+                foreach (DeviceBatteryReading r in list) sb.Append(r.Key).Append('|');
+                return sb.ToString();
             }
 
             private void BuildMainView()
             {
                 ClearControls();
+                deviceRows.Clear();
                 int w = TrayContext.S(DesignWidth), x = TrayContext.S(12), innerW = TrayContext.S(320);
                 int y = TrayContext.S(12);
                 PopupHeader header = new PopupHeader(GetActiveModeText(), GetActiveRank());
                 header.SetBounds(x, y, innerW, TrayContext.S(60));
                 Controls.Add(header);
                 y += TrayContext.S(68);
+
+                if (readings.Count > 0)
+                {
+                    PopupSectionLabel deviceLabel = new PopupSectionLabel("外设电量");
+                    deviceLabel.SetBounds(x + TrayContext.S(2), y, innerW - TrayContext.S(4), TrayContext.S(18));
+                    Controls.Add(deviceLabel);
+                    y += TrayContext.S(22);
+
+                    int deviceRowH = TrayContext.S(54);
+                    int deviceH = Math.Max(deviceRowH, readings.Count * deviceRowH);
+                    Panel deviceCard = new Panel { BackColor = Card, Bounds = new Rectangle(x, y, innerW, deviceH) };
+                    deviceCard.Region = new Region(TrayContext.RoundedRect(new RectangleF(0, 0, deviceCard.Width, deviceCard.Height), TrayContext.S(13)));
+                    Controls.Add(deviceCard);
+                    for (int i = 0; i < readings.Count; i++)
+                    {
+                        PopupDeviceRow deviceRow = new PopupDeviceRow(readings[i]);
+                        deviceRow.SetBounds(TrayContext.S(4), i * deviceRowH, innerW - TrayContext.S(8), deviceRowH);
+                        deviceCard.Controls.Add(deviceRow);
+                        deviceRows.Add(deviceRow);
+                    }
+                    y += deviceH + TrayContext.S(8);
+                }
 
                 int rowH = TrayContext.S(56);
                 int listH = Math.Max(rowH, plans.Count * rowH);
@@ -941,7 +1050,7 @@ namespace PowerPlanTray
                 Controls.Add(autoRow);
                 y += TrayContext.S(36);
 
-                AddActionRow(x, ref y, innerW, "刷新电源计划列表", RowGlyph.Refresh, delegate { owner.ForceRefresh(); }, false);
+                AddActionRow(x, ref y, innerW, "刷新电源计划与外设电量", RowGlyph.Refresh, delegate { owner.ForceRefresh(); }, false);
 
                 AddDivider(x + TrayContext.S(12), y + TrayContext.S(2), innerW - TrayContext.S(24));
                 y += TrayContext.S(9);
@@ -1082,6 +1191,156 @@ namespace PowerPlanTray
             private static Color Tint(int rank)
             {
                 return rank == 0 ? Color.FromArgb(222, 247, 229) : rank == 2 ? Color.FromArgb(255, 226, 225) : Color.FromArgb(224, 237, 255);
+            }
+
+            private sealed class PopupSectionLabel : Control
+            {
+                public PopupSectionLabel(string text)
+                {
+                    Text = text;
+                    SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+                    BackColor = Color.Transparent; Font = FontSub;
+                }
+                protected override void OnPaint(PaintEventArgs e)
+                {
+                    base.OnPaint(e);
+                    TextRenderer.DrawText(e.Graphics, Text, FontSub, ClientRectangle, TextSub, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                }
+            }
+
+            // 外设电量行：图标 + 名称 + 状态说明 + 百分比 + 底部细电量条
+            private sealed class PopupDeviceRow : Control
+            {
+                private DeviceBatteryReading reading;
+                private readonly string key;
+
+                public string Key { get { return key; } }
+
+                public PopupDeviceRow(DeviceBatteryReading reading)
+                {
+                    this.reading = reading;
+                    key = reading.Key;
+                    SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true);
+                    BackColor = Color.Transparent; Font = FontLabel;
+                    AccessibleName = reading.Name;
+                }
+
+                public void SetReading(DeviceBatteryReading r)
+                {
+                    reading = r;
+                    AccessibleName = r.Name;
+                    Invalidate();
+                }
+
+                protected override void OnPaint(PaintEventArgs e)
+                {
+                    base.OnPaint(e);
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+
+                    int d = TrayContext.S(34), x = TrayContext.S(8), top = (Height - d) / 2;
+                    Color tint, accent;
+                    DevicePalette(reading.Kind, out tint, out accent);
+                    using (SolidBrush b = new SolidBrush(tint)) e.Graphics.FillEllipse(b, x, top, d, d);
+                    DrawDeviceGlyph(e.Graphics, new Rectangle(x, top, d, d), reading.Kind, accent);
+
+                    int tx = x + d + TrayContext.S(12);
+                    int pctW = TrayContext.S(60);
+                    int textW = Width - tx - pctW - TrayContext.S(10);
+                    TextRenderer.DrawText(e.Graphics, reading.Name, FontLabel,
+                        new Rectangle(tx, TrayContext.S(4), textW, TrayContext.S(21)), TextMain,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    bool low = reading.Percent >= 0 && reading.Percent <= 20 && !reading.Charging;
+                    Color sub = reading.Asleep ? TextSub : reading.Charging ? ChargingColor : low ? LowColor : TextSub;
+                    TextRenderer.DrawText(e.Graphics, Describe(reading), FontSub,
+                        new Rectangle(tx, TrayContext.S(25), textW, TrayContext.S(18)), sub,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+                    string pctText = reading.Percent >= 0 ? reading.Percent + "%" : "—";
+                    Color pctColor = reading.Asleep ? TextSub
+                        : reading.Charging ? ChargingColor
+                        : low ? LowColor
+                        : TextMain;
+                    TextRenderer.DrawText(e.Graphics, pctText, FontLabel,
+                        new Rectangle(Width - pctW - TrayContext.S(12), 0, pctW, Height), pctColor,
+                        TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+
+                    int barY = Height - TrayContext.S(9);
+                    RectangleF trackF = new RectangleF(tx, barY, Width - tx - TrayContext.S(14), TrayContext.S(4));
+                    using (GraphicsPath p = TrayContext.RoundedRect(trackF, TrayContext.S(2)))
+                    using (SolidBrush b = new SolidBrush(Line)) e.Graphics.FillPath(b, p);
+                    if (reading.Percent > 0)
+                    {
+                        int fillW = (int)Math.Round(trackF.Width * Math.Min(100, reading.Percent) / 100.0);
+                        if (fillW < TrayContext.S(4)) fillW = TrayContext.S(4);
+                        RectangleF fillF = new RectangleF(tx, barY, Math.Min(trackF.Width, fillW), TrayContext.S(4));
+                        Color fillColor = reading.Asleep ? Color.FromArgb(190, 198, 210)
+                            : reading.Charging ? ChargingColor
+                            : low ? LowColor
+                            : Color.FromArgb(52, 199, 89);
+                        using (GraphicsPath p = TrayContext.RoundedRect(fillF, TrayContext.S(2)))
+                        using (SolidBrush b = new SolidBrush(fillColor)) e.Graphics.FillPath(b, p);
+                    }
+                }
+
+                private static string Describe(DeviceBatteryReading r)
+                {
+                    if (r.Asleep) return "已休眠 · 上次读数";
+                    string via = string.IsNullOrEmpty(r.Via) ? "" : " · " + r.Via;
+                    if (r.Charging) return "充电中" + via;
+                    if (r.Full) return "已充满" + via;
+                    return r.Via;
+                }
+
+                private static void DevicePalette(DeviceKind kind, out Color tint, out Color accent)
+                {
+                    if (kind == DeviceKind.Headset)
+                    {
+                        tint = Color.FromArgb(236, 231, 255); accent = Color.FromArgb(94, 92, 230);
+                    }
+                    else if (kind == DeviceKind.Keyboard)
+                    {
+                        tint = Color.FromArgb(255, 243, 224); accent = Color.FromArgb(230, 145, 40);
+                    }
+                    else
+                    {
+                        tint = Color.FromArgb(224, 237, 255); accent = Color.FromArgb(0, 122, 255);
+                    }
+                }
+
+                // Lucide 风格线稿：16×16 设计网格、1.4 线宽
+                internal static void DrawDeviceGlyph(Graphics g, Rectangle slot, DeviceKind kind, Color color)
+                {
+                    float size = TrayContext.S(17f);
+                    float left = slot.X + (slot.Width - size) / 2f;
+                    float top = slot.Y + (slot.Height - size) / 2f;
+                    GraphicsState state = g.Save();
+                    g.TranslateTransform(left, top);
+                    float scale = size / 16f;
+                    g.ScaleTransform(scale, scale);
+                    using (Pen pen = new Pen(color, 1.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    {
+                        if (kind == DeviceKind.Headset)
+                        {
+                            g.DrawArc(pen, 3.2f, 2.8f, 9.6f, 9.6f, 180f, 180f);
+                            using (GraphicsPath cup = TrayContext.RoundedRect(new RectangleF(2.2f, 8.2f, 2.8f, 5.0f), 1.3f)) g.DrawPath(pen, cup);
+                            using (GraphicsPath cup = TrayContext.RoundedRect(new RectangleF(11f, 8.2f, 2.8f, 5.0f), 1.3f)) g.DrawPath(pen, cup);
+                        }
+                        else if (kind == DeviceKind.Keyboard)
+                        {
+                            using (GraphicsPath body = TrayContext.RoundedRect(new RectangleF(1.8f, 4.2f, 12.4f, 7.6f), 1.8f)) g.DrawPath(pen, body);
+                            g.DrawLine(pen, 4.2f, 7f, 11.8f, 7f);
+                            g.DrawLine(pen, 4.2f, 9.4f, 8.8f, 9.4f);
+                        }
+                        else
+                        {
+                            // 鼠标俯视：胶囊轮廓 + 按键分隔线
+                            using (GraphicsPath body = TrayContext.RoundedRect(new RectangleF(4.4f, 1.8f, 7.2f, 12.4f), 3.2f)) g.DrawPath(pen, body);
+                            g.DrawLine(pen, 8f, 2.6f, 8f, 6.4f);
+                        }
+                    }
+                    g.Restore(state);
+                }
             }
 
             private sealed class PopupHeader : Control

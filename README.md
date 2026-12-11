@@ -1,10 +1,10 @@
-<div align="center">
+﻿<div align="center">
 
-<img src="assets/icon-blue.png" width="120" alt="PowerPlanTray"/>
+<img src="assets/Icons/powerhub-preview.png" width="120" alt="PowerHUB"/>
 
-# PowerPlanTray
+# PowerHUB
 
-**托盘电源计划快速切换工具** —— 右键打开快速菜单，图标颜色实时反映电脑状态
+**Windows System & Device Hub** —— 托盘里切换电源计划、查看无线外设电量；PowerHUB 是 PowerPlanTray 的模块化升级版
 
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows11&logoColor=white)
 ![Runtime](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E5%BA%93-Windows%20%E8%87%AA%E5%B8%A6-5C2D91)
@@ -21,8 +21,14 @@
 
 ## ✨ 特性
 
-- **悬浮快速菜单**：右键托盘图标弹出卡片式菜单，顶部显示当前档位；按系统实际方案名逐行显示、一键切换，每行附档位说明，当前档按档位色（绿/蓝/红）高亮并显示对勾；再次右键或点击菜单外收起
-- **内联自启动开关**：菜单内直接提供「开机自动启动」开关，无需进入二级页面；切换后回读注册表实际状态，失败会提示
+- **悬浮快速菜单**：右键托盘图标弹出控制中心风格面板，顶部卡片显示品牌与当前档位；电源模式以磁贴平铺、一键切换，当前档整块按档位色（绿/蓝/红）渐变高亮；再次右键或点击面板外收起
+- **电量条缓动**：电量变化时进度条平滑过渡到新位置（约 0.3 秒），百分比数字立即更新；面板重建时不播放动画
+- **低电量提醒**：设备电量跌破阈值（默认 20%）且未在充电时托盘弹一次气泡提醒；同一设备回升或开始充电后复位，不会重复打扰
+- **外设电量**：面板里直接显示迈从（MCHOSE）鼠标与 ATK N9 V2 系列耳机的电量、充电状态与连接方式（2.4 GHz / USB 线缆），休眠时保留上次读数；直接读 2.4G 接收器的 HID 报告，不需要装厂商软件，可与 ATK HUB / M HUB 同时运行
+- **设置页**：底部工具条齿轮进入，主题 / 电量监控 / 低电量提醒与阈值 / 刷新间隔 / 保留上次读数 / 显示已断开设备 / 标准 HID 电量都能直接改，改完立即生效并写入 INI；左下「返回」回到主界面
+- **内联自启动开关**：面板内直接提供「开机自动启动」开关，无需进入二级页面；切换后回读注册表实际状态，失败会提示
+- **主题**：默认跟随 Windows 深浅色模式；面板右上角胶囊可手动在 跟随系统 / 浅色 / 深色 之间轮换；浅灰/石墨两套自绘配色
+- **模块化架构**：AppConfig / DeviceManager / BatteryProvider / HidEnumerator / ThemeManager 分层，UI 不直接触碰 HID，新增设备只需补一个 Provider
 - **双击直达**：双击托盘图标打开 Windows 电源选项
 - **克制的视觉层级**：浅灰画布、白色圆角卡片、清晰字体、细描边与柔和阴影；绿/蓝/红分别表示轻度、均衡与性能档
 - **颜色状态化**：图标随激活计划自动变色，不用点开就知道电脑在什么模式
@@ -34,11 +40,11 @@
 
 ## 🚀 快速开始
 
-双击 **`PowerPlanTray.exe`** 即可运行（仓库里没有 exe 的话，先双击 `build.cmd` 编译一个）。配置文件固定为同目录的 `PowerPlanTray.ini`。
+双击 **`PowerHUB.exe`** 即可运行（仓库里没有 exe 的话，先双击 `build.bat` 编译一个）。首次运行会自动读取旧版 `PowerPlanTray.ini` 并生成新的 `PowerHUB.ini`，旧文件保留作回滚。
 
 > 程序启动后常驻托盘。**右键**点击图标打开快速菜单，双击打开 Windows 电源选项。Win11 默认可能将图标收在任务栏右下角的 **^ 溢出区**。
 
-自己编译：克隆仓库后双击 **`build.cmd`**（生成开发用的 `PowerPlanTray.exe`）。使用 Windows 自带的 .NET Framework 编译器，**不需要安装任何 SDK**。
+自己编译：克隆仓库后双击 **`build.bat`**（生成 `PowerHUB.exe`）。使用 Windows 自带的 .NET Framework 编译器，**不需要安装任何 SDK**；`build.cmd` 只是兼容入口，内部调用 `build.bat`。
 
 ## ⚡ 一键复刻作者同款三档电源计划（可选）
 
@@ -64,18 +70,60 @@ powershell -ExecutionPolicy Bypass -File setup_plans.ps1
 
 ## 🔧 配置文件
 
-exe 同目录的 `PowerPlanTray.ini`（可选）：
+exe 同目录的 `PowerHUB.ini`（首次运行会从旧版 `PowerPlanTray.ini` 迁移）：
 
 ```ini
-弱档关键词=电影,办公,节能,省电,低热,低耗,低功耗
-中档关键词=AI,平衡
-强档关键词=游戏,卓越,高性能,极致
-刷新间隔毫秒=3000
+[General]
+StartWithWindows=1
+Theme=System
+Language=zh-CN
+DebugLog=0
+
+[Power]
+EnablePowerPlan=1
+RefreshIntervalMs=3000
+WeakWords=电影,办公,节能,省电,低热,低耗,低功耗
+MidWords=AI,平衡
+StrongWords=游戏,卓越,高性能,极致
+
+[DeviceBattery]
+Enabled=1
+RefreshInterval=20
+ShowDisconnected=1
+KeepLastReading=1
+StandardHidBattery=0
+LowBatteryAlert=1
+LowBatteryThreshold=20
+
+[UI]
+ShowDeviceBattery=1
+ShowPowerPlan=1
 ```
 
-计划名称命中哪组关键词，就归入哪一档（决定菜单顺序与图标颜色）；删除 ini 即恢复默认。
+计划名称命中哪组关键词，就归入哪一档（决定菜单顺序与图标颜色）；`Theme=System/Light/Dark` 控制面板配色；日志在 `%LocalAppData%\PowerHUB\PowerHUB.log`，把 `DebugLog` 设为 `1` 可记录每次 HID 查询。`StandardHidBattery=1` 会额外识别在 HID 描述符里显式声明标准 Battery Strength（Usage Page `0x06` / Usage `0x20`）的设备，默认关闭：只被动读取输入报告，不发送任何报告。`LowBatteryAlert` / `LowBatteryThreshold`（5~50）控制低电量气泡提醒。
 
-运行 `PowerPlanTray.exe /export-icons` 可重新导出三档 256px 图标到 `assets/`（README 配图）。
+运行 `PowerHUB.exe /export-icons` 可重新导出三档 256px 图标到 `assets/`（README 配图）。
+
+## 🔋 外设电量
+
+托盘面板「已连接设备」区域直接向 2.4G 接收器查询，不启动、不依赖厂商驱动软件；所有读取都走 `IBatteryProvider`，失败不会覆盖最后一次有效读数：
+
+| 设备 | 识别方式 | 协议 |
+| --- | --- | --- |
+| 迈从 MCHOSE 鼠标 | 接收器 VID `5253`（如 A7 Pro，PID `1020`） | 厂商集合 `FF01:0001`，feature report `0x12`/`0x11`，负载取反；读电量与充电位，走线时显示「USB 线缆」 |
+| ATK N9 V2 系列耳机 | `373B:1262` / `12D4` / `12D6` | 厂商集合 `FF90:0001`，写 `55 65 01`，回包 `55 65 LL SS`（电池/充电/满电） |
+| 标准 HID 电量设备（实验，默认关闭） | 描述符里声明 Battery Strength（`0x06`/`0x20`） | 只读输入报告 + `HidP_GetUsageValue`，不发送任何报告 |
+
+- 后台线程轮询（默认 20 秒），UI 不阻塞；鼠标休眠、耳机关机、断开、接收器拔出分别显示为「已休眠 / 设备已关机 / 设备已断开 / 接收器已拔出」，并保留最后一次有效电量
+- 设备身份按 HID 接口 Instance ID 区分，同型号两只接收器会显示成两行，重名自动加 `#2`
+- 托盘提示同步显示，例如：`电源计划：AI模式 · 鼠标 98% · 耳机 30%`
+- 只识别上表协议；其他品牌/型号的接收器不会被探测，也不会打扰（开启 `StandardHidBattery` 后也只读标准电量字段，不发指令）
+- 与厂商软件共存已实测（ATK HUB 服务运行时仍可读取）
+
+## 🔭 暂未支持（有意为之）
+
+- **BLE 蓝牙外设电量**：需要 `BluetoothGATTGetCharacteristicValue` 一族结构体（`BTH_LE_GATT_*`）与真实 BLE 设备实测对齐后才能上线；没有硬件验证过的原生结构体代码不进主程序。计划：先用只读探针在真实设备上确认结构体布局与电量特征（Battery Service `0x180F` / Battery Level `0x2A19`），再实现默认关闭的 Provider
+- **更多品牌 2.4G 接收器**：每个厂商都有私有协议，需要拿到协议样本（抓包或厂商文档）并实机验证后才能加 Provider；本项目不盲发未知 HID 指令。新增方式不变：在 `Devices/` 下实现 `IBatteryProvider`，并在 `DeviceManager` 注册
 
 ## 🧹 关于内存占用
 
@@ -85,12 +133,17 @@ exe 同目录的 `PowerPlanTray.ini`（可选）：
 
 <details>
 <summary><b>托盘里找不到图标？</b></summary>
-Win11 默认把新图标收进任务栏右下角的 ^ 溢出区。想常驻显示：任务栏设置 → 其他系统托盘图标 → PowerPlanTray → 开。
+Win11 默认把新图标收进任务栏右下角的 ^ 溢出区。想常驻显示：任务栏设置 → 其他系统托盘图标 → PowerHUB → 开。
 </details>
 
 <details>
 <summary><b>切换了计划但感觉没效果？</b></summary>
 工具只负责"激活"计划，计划参数本身需要配置过才有意义——运行 <code>setup_plans.ps1</code> 一键配置，或在控制面板手动调整。
+</details>
+
+<details>
+<summary><b>外设电量不显示或显示“已休眠”？</b></summary>
+只有接收器插着、设备配对且开机时才能读到实时值；设备休眠/关机时沿用上次读数并标注「已休眠」。开机后从未读到过的设备不会显示，唤醒设备后一个轮询周期（默认 20 秒）内出现。若型号不在上面的支持列表，需要在 <code>Devices/</code> 里新增一个 Provider 并实现对应协议。
 </details>
 
 <details>
@@ -101,17 +154,40 @@ Win11 默认把新图标收进任务栏右下角的 ^ 溢出区。想常驻显�
 ## 📦 目录结构
 
 ```
-PowerPlanTray/
-├── PowerPlanTray.cs          全部源码（单文件）
-├── build.cmd                 一键编译（开发用，输出 PowerPlanTray.exe）
-├── make_icon.ps1             图标与素材生成
-├── app.ico                   程序图标（多尺寸）
-├── assets/                   README 用三色图标
-├── PowerPlanTray.ini         可选：排序/颜色/刷新间隔
-├── setup_plans.ps1           可选：一键创建三档电源计划
-├── LICENSE                   MIT
-└── .gitignore
+PowerPlanTray/                 （目录名保留，发布名已是 PowerHUB）
+├── PowerHUB.cs                主程序：托盘、菜单、电源计划切换与 UI
+├── Core/
+│   ├── AppModels.cs           电源计划 / 设备 / 电量数据模型
+│   ├── AppConfig.cs           新版 INI + 旧版兼容迁移
+│   ├── DeviceManager.cs       后台轮询、状态合并、重名处理
+│   └── Migration.cs           旧版进程 / 自启动迁移
+├── Devices/
+│   ├── NativeHid.cs           Win32 HID / SetupAPI P/Invoke
+│   ├── HidDevice.cs           SafeHandle + Overlapped 读写
+│   ├── HidEnumerator.cs       HID 集合枚举与身份识别
+│   ├── HidBatteryCap.cs       HIDP_VALUE_CAPS 偏移读取与标准电量字段定位
+│   ├── BatteryProvider.cs     Provider 接口
+│   ├── MchoseBatteryProvider.cs
+│   ├── AtkBatteryProvider.cs
+│   └── StandardHidBatteryProvider.cs   标准 Battery Strength（默认关闭）
+├── UI/ThemeManager.cs         深浅色主题与调色板
+├── Utils/                     Logger / IniHelper
+├── Tests/                     硬件冒烟测试、UI 预览、图标生成、HID 描述符探针
+├── build.bat                  一键编译（输出 PowerHUB.exe）
+├── assets/Icons/powerhub.ico  PowerHUB 图标
+├── PowerPlanTray.cs           旧版主程序源码（仅回滚参考，不参与编译）
+├── DeviceBattery.cs           旧版电量实现（仅回滚参考，不参与编译）
+├── PowerPlanTray.exe          旧版可执行文件（用于迁移检测与回滚）
+├── PowerPlanTray.ini          旧版配置（迁移后保留）
+└── setup_plans.ps1            可选：一键创建三档电源计划
 ```
+
+## 🔁 迁移与回滚
+
+- 首次运行 `PowerHUB.exe` 会迁移旧版 `PowerPlanTray.ini` 到 `PowerHUB.ini`，旧文件不删除
+- 若注册表里有旧版 `PowerPlanTray` 自启动项，会改写为 `PowerHUB` 并在确认成功后删除旧值
+- 同目录发现旧版 `PowerPlanTray.exe` 进程时会先尝试优雅关闭，2 秒后仍存活才结束进程
+- 回滚：退出 PowerHUB，运行目录里的 `PowerPlanTray.exe` 即可；源码与配置都在备份 zip `D:\Tools\PowerPlanTray_Backup_*.zip` 中
 
 ## 卸载
 

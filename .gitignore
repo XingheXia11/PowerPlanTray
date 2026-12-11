@@ -1,6 +1,14 @@
-# 编译产物
+﻿# 编译产物
 *.exe
 *.pdb
+
+# 测试 / 预览产物
+Tests/*.png
+Tests/PowerHUB.ini
+
+# 运行时生成的用户配置与测量日志
+PowerHUB.ini
+Tests/stability.log
 
 # Visual Studio / IDE
 .vs/
