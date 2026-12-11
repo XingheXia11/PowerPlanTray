@@ -175,9 +175,6 @@ PowerHUB/                     （仓库与本地目录同名）
 ├── Tests/                     硬件冒烟测试、UI 预览、图标生成、HID 描述符探针
 ├── build.bat                  一键编译（输出 PowerHUB.exe）
 ├── assets/Icons/powerhub.ico  PowerHUB 图标
-├── PowerPlanTray.cs           旧版主程序源码（仅回滚参考，不参与编译）
-├── DeviceBattery.cs           旧版电量实现（仅回滚参考，不参与编译）
-├── PowerPlanTray.ini          旧版配置（迁移后保留）
 └── setup_plans.ps1            可选：一键创建三档电源计划
 ```
 
