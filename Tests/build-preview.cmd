@@ -27,7 +27,7 @@ set SOURCES=%SOURCES% "%ROOT%\Utils\Logger.cs"
 set SOURCES=%SOURCES% "%ROOT%\Utils\IniHelper.cs"
 set SOURCES=%SOURCES% "%ROOT%\UI\ThemeManager.cs"
 
-"%CSC%" /nologo /optimize+ /target:winexe /define:POWERHUB_PREVIEW /out:"%ROOT%\Tests\PowerHUBPreview.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /resource:"%ROOT%\assets\fonts\Poppins-Bold.ttf",PowerHUB.Fonts.PoppinsBold.ttf /win32icon:"%ROOT%\Assets\Icons\powerhub.ico" /win32manifest:"%ROOT%\app.manifest" %SOURCES%
+"%CSC%" /nologo /optimize+ /target:winexe /define:POWERHUB_PREVIEW /out:"%ROOT%\Tests\PowerHUBPreview.exe" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /resource:"%ROOT%\assets\fonts\Poppins-Bold.ttf",PowerHUB.Fonts.PoppinsBold.ttf /win32icon:"%ROOT%\assets\Icons\powerhub.ico" /win32manifest:"%ROOT%\app.manifest" %SOURCES%
 if errorlevel 1 (
     echo Preview build FAILED
     exit /b 1
