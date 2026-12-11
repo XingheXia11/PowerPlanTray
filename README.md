@@ -4,7 +4,7 @@
 
 # PowerHUB
 
-**Windows System & Device Hub** —— 托盘里切换电源计划、查看无线外设电量；PowerHUB 是 PowerPlanTray 的模块化升级版
+**Windows System & Device Hub** —— 托盘里切换电源计划、查看无线外设电量；由原 PowerPlanTray 项目模块化升级而来
 
 ![Windows 10 | 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows11&logoColor=white)
 ![Runtime](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E5%BA%93-Windows%20%E8%87%AA%E5%B8%A6-5C2D91)
@@ -154,7 +154,7 @@ Win11 默认把新图标收进任务栏右下角的 ^ 溢出区。想常驻显�
 ## 📦 目录结构
 
 ```
-PowerPlanTray/                 （本地目录名保留；GitHub 仓库已更名 PowerHUB）
+PowerHUB/                     （仓库根目录；本地目录名保留 PowerPlanTray 亦可）
 ├── PowerHUB.cs                主程序：托盘、菜单、电源计划切换与 UI
 ├── Core/
 │   ├── AppModels.cs           电源计划 / 设备 / 电量数据模型
